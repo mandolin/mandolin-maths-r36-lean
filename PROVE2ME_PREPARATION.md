@@ -1,0 +1,5 @@
+# Prove2Me compatibility candidate
+
+Draft: https://prove2.me/my-missions/18001399-0e93-4853-9a6b-78c37b358a40 (account-private draft, not a public record).
+
+The platform currently offers Mathlib 0df444a360eaa60ab8c11dca51a86af692955474 (Lean 4.33.1). The existing verified main branch uses Lean 4.36.0. This branch stages independent Mathlib-only mission statements first; it separately tries to build the actual proofs against the older dependency version. The 4.36 source remains untouched. Any repair must preserve each statement and proof-route dependency, not import a preexisting R(3,6) conclusion. Do not submit or claim platform verification until the required environment compiles the statements and the author reviews the declaration-level mission items. The public draft type is Research Paper, not Open Problem. The two headline upper bounds have identical public types; the separate intermediate milestone theorems identify the methods. The Challenge proof holes are deliberate statement skeletons; the Solution must contain no holes. The Palomar metadata in this branch was inherited as documentation of the source structure, not as a Prove2Me submission.

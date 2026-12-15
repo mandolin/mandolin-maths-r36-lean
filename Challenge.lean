@@ -18,7 +18,7 @@ Neither upper-bound route is a graph-enumeration proof.
 open SimpleGraph Finset
 open scoped BigOperators
 
-namespace R36Paper.Palomar
+namespace R36Paper.Prove2Me
 
 variable {V : Type*} [Fintype V] [DecidableEq V] {G : SimpleGraph V} [DecidableRel G.Adj]
 
@@ -145,4 +145,4 @@ theorem upper_matching : ∀ G : SimpleGraph (Fin 18), ¬ G.CliqueFree 3 ∨ ¬ 
 theorem upper_xline : ∀ G : SimpleGraph (Fin 18), ¬ G.CliqueFree 3 ∨ ¬ Gᶜ.CliqueFree 6 := by
   sorry
 
-end R36Paper.Palomar
+end R36Paper.Prove2Me

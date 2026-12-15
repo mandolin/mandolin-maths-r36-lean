@@ -1,6 +1,6 @@
 name = "r36-paper"
 version = "0.1.0"
-defaultTargets = ["R36Paper", "Solution"]
+defaultTargets = ["Challenge"]
 
 [[lean_lib]]
 name = "R36Paper"
@@ -19,4 +19,4 @@ name = "SmallRamsey"
 [[require]]
 name = "mathlib"
 git = "https://github.com/leanprover-community/mathlib4"
-rev = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
+rev = "0df444a360eaa60ab8c11dca51a86af692955474"
