@@ -1,6 +1,7 @@
-name: Prove2Me Lean 4.33.1 preflight
+name: Prove2Me standalone proof preflight
 on:
   push:
+    branches: [prove2me-proof-payloads]
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,25 +18,162 @@ jobs:
           test: "false"
           lint: "false"
           use-mathlib-cache: "true"
-      - name: Compile standalone mission statements
-        run: lake build Challenge
-      - name: Compile platform-style individual definitions and theorem statements
-        run: lake build Definitions Theorems
-      - name: Audit declaration-level payload
-        run: python3 scripts/check-prove2me-items.py
-      - name: Reject placeholder or axiom shortcuts in proofs
+      - name: Build the exact published definition modules
+        run: lake build Definitions
+      - name: Generate ten standalone proof payloads
+        shell: bash
         run: |
-          if grep -nE '^[[:space:]]*(sorry|admit|axiom)[[:space:]]|:= *by *(sorry|admit)|\bnative_decide\b' R36Paper/*.lean Solution.lean; then exit 1; fi
-      - name: Port and build both actual proof routes
-        run: lake build R36Paper Solution
-      - name: Report axioms on all selected solution statements
-        run: |
-          echo 'import Solution' > /tmp/R36P2Audit.lean
-          python3 - <<'PY'
+          mkdir -p scripts
+          cat > scripts/build-prove2me-proof-files.py <<'PY'
+          #!/usr/bin/env python3
+          """Construct per-target Prove2Me proof files from the validated 4.33.1 port.
+          
+          No network requests, credentials, submissions or statement edits.
+          All target signatures come from the 14 item draft, with only the theorem
+          identifier changed to the root-level `solution`. Actual proofs are copied
+          from the checked original source, not from the challenge stubs.
+          """
           import json
-          with open('/tmp/R36P2Audit.lean','a') as f:
-              for name in json.load(open('comparator.json'))['theorem_names']:
-                  f.write('#print axioms ' + name + '\n')
+          import pathlib
+          import re
+          import hashlib
+          
+          root = pathlib.Path(__file__).resolve().parent.parent
+          out = root / "prove2me-solutions"
+          out.mkdir(exist_ok=True)
+          items = json.loads((root / "prove2me-draft-items.json").read_text())
+          assert len(items) == 14
+          source = (root / "Solution.lean").read_text()
+          xline = (root / "R36Paper/XLine.lean").read_text()
+          license_text = (root / "THIRD_PARTY_LICENSE").read_text()
+          
+          def read(path):
+              return (root / path).read_text()
+          
+          def strip_module(s):
+              # Source uses Lean's module system; platform solution is one ordinary file.
+              return re.sub(r"^(?:module\s*|public import[^\n]*\n|@\[expose\] public section\s*|#print axioms[^\n]*\n)", "", s, flags=re.M).strip() + "\n"
+          
+          def slice_lines(path, first, last):
+              lines = read(path).splitlines(keepends=True)
+              return "".join(lines[first-1:last])
+          
+          def body(s, name):
+              m = re.search(r"^(?:lemma|theorem) " + re.escape(name) + r"\b[\s\S]*?:= by\n", s, re.M)
+              assert m, name
+              # These particular target wrappers and arithmetic lemmas contain no blank lines.
+              result = s[m.end():].split("\n\n",1)[0].rstrip()
+              assert result and result.startswith("  "), name
+              return result
+          
+          # Only upper-bound preliminaries; omit upstream search/lower bound graph witnesses.
+          upstream = "\n".join([
+              strip_module(slice_lines("SmallRamsey/Ramsey.lean", 1, 105)),
+              strip_module(slice_lines("SmallRamsey/RamseySmall.lean", 1, 176)),
+              "-- General Ramsey recurrence from the MIT-licensed RamseySearch.lean.\n"
+              + slice_lines("SmallRamsey/RamseySearch.lean", 163, 178),
+              strip_module(read("R36Paper/Common.lean")),
+          ])
+          
+          graph_imports = [
+              "import Mathlib.Combinatorics.SimpleGraph.Clique",
+              "import Mathlib.Combinatorics.SimpleGraph.DegreeSum",
+              "import Mathlib.Combinatorics.SimpleGraph.Finite",
+              "import Mathlib.Data.Fintype.Card",
+              "import Mathlib.Data.Finset.Card",
+              "import Mathlib.Tactic",
+          ]
+          
+          core_matching = strip_module(read("R36Paper/Matching.lean"))
+          core_matching_graph = strip_module(read("R36Paper/MatchingGraph.lean"))
+          core_xline = strip_module(xline)
+          
+          # The two purely arithmetic statements can use the exact existing proof bodies
+          # without rebuilding any graph preliminaries.
+          arithmetic = {"joint_capacity", "remainder_edges_le_six"}
+          matching = {"matched_card_three", "matching_transversal", "matching_finish", "upper_matching"}
+          manifest = []
+          for item in items:
+              if item["kind"] != "theorem":
+                  continue
+              name = item["lean_name"].split(".")[-1]
+              preamble = item["preamble"]
+              imports = re.findall(r"^import .+$", preamble, re.M)
+              assert all(i.startswith(("import Mathlib.", "import Definitions.Def_")) for i in imports)
+              # No imported challenge theorem; all dependencies either published definitions
+              # or actual helper proofs printed into the single solution file.
+              if name in arithmetic:
+                  helpers = ""
+                  if name == "remainder_edges_le_six":
+                      demand = re.search(r"^lemma x_demand\b[\s\S]*?:= by\n[\s\S]*?(?=\n\n)", xline, re.M)
+                      assert demand
+                      helpers = "open R36Paper.Prove2Me\n\n" + demand.group(0) + "\n\n"
+                  proof = body(xline, name)
+                  imports += ["import Mathlib.Tactic"]
+              else:
+                  imports += graph_imports
+                  if name in matching:
+                      core = core_matching + ("\n" + core_matching_graph if name == "upper_matching" else "")
+                  else:
+                      core = core_xline
+                  helpers = "/-\n" + license_text.strip() + "\n-/\n\n" + upstream + "\n" + core + "\n"
+                  proof = body(source, name).replace("(toCore h)", "(⟨h.tri, h.ind⟩)")
+                  assert "toCore" not in proof
+              target = item["statement"].strip()
+              assert target.startswith("namespace R36Paper.Prove2Me\n") and target.endswith("end R36Paper.Prove2Me")
+              target = target.removeprefix("namespace R36Paper.Prove2Me\n").removesuffix("end R36Paper.Prove2Me").strip()
+              target = re.sub(r"^theorem " + re.escape(name) + r"\b", "theorem solution", target, count=1, flags=re.M)
+              assert target.endswith("  sorry") and target.count("  sorry")==1
+              target = target.removesuffix("  sorry") + proof
+              # The full original target signature (including section variables) is kept.
+              opens = re.sub(r"^import .+\n", "", preamble, flags=re.M).strip()
+              content = "\n".join(dict.fromkeys(imports)) + "\n\nset_option autoImplicit false\n"
+              content += "\n" + opens + "\n\n" + helpers
+              # Arithmetic and graph milestones import a published namespace. The final
+              # two goals do not use any custom definition; no open of absent namespace.
+              if name not in {"upper_matching","upper_xline"}:
+                  content += "open R36Paper.Prove2Me\n\n"
+              content += target + "\n"
+              assert len(re.findall(r"^theorem solution\b", content, re.M)) == 1
+              assert not re.search(r"^\s*(sorry|admit|axiom)\b|:= by\s+(sorry|admit)\b|\bnative_decide\b", content, re.M)
+              file = out / ("Sol_" + name + ".lean")
+              file.write_text(content)
+              manifest.append({"name": item["lean_name"], "role": item["role"], "path": str(file.relative_to(root)),
+                               "sha256": hashlib.sha256(content.encode()).hexdigest(), "bytes": len(content.encode())})
+          assert len(manifest)==10 and sum(x["role"]=="goal" for x in manifest)==2
+          (out/"manifest.json").write_text(json.dumps(manifest, indent=2)+"\n")
+          print("Prepared",len(manifest),"individual proof files, without submitting them.")
+          
           PY
-          lake env lean /tmp/R36P2Audit.lean | tee /tmp/r36-p2-axioms.log
-          if grep -E 'sorryAx|Lean.ofReduceBool' /tmp/r36-p2-axioms.log; then exit 1; fi
+          python3 scripts/build-prove2me-proof-files.py
+      - name: Check each exact solution file and audit all used axioms
+        shell: bash
+        run: |
+          mkdir -p prove2me-proof-logs
+          failed=0
+          for f in prove2me-solutions/Sol_*.lean; do
+            n="$(basename "$f" .lean)"
+            audit="/tmp/${n}_audit.lean"
+            cp "$f" "$audit"
+            printf '\n#print axioms solution\n' >> "$audit"
+            if timeout 300s lake env lean "$audit" > "prove2me-proof-logs/$n.log" 2>&1 &&
+               grep -Eq "(depends on axioms|does not depend on any axioms)" "prove2me-proof-logs/$n.log" &&
+               ! grep -Eq 'sorryAx|Lean.ofReduceBool|uses .sorry.' "prove2me-proof-logs/$n.log"; then
+              echo "PASS $n"
+            else
+              echo "FAIL $n"
+              tail -80 "prove2me-proof-logs/$n.log"
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Preserve standalone proof payloads and compilation audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r36-prove2me-standalone-proofs
+          path: |
+            prove2me-solutions
+            prove2me-proof-logs
+            scripts/build-prove2me-proof-files.py
+          if-no-files-found: warn
