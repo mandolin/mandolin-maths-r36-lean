@@ -19,6 +19,45 @@ jobs:
           use-mathlib-cache: "true"
       - name: Compile standalone mission statements
         run: lake build Challenge
+      - name: Compile platform-style individual definitions and theorem statements
+        run: lake build Definitions Theorems
+      - name: Audit declaration-level payload
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re
+          items=json.loads(pathlib.Path('prove2me-draft-items.json').read_text())
+          source=pathlib.Path('Challenge.lean').read_text()
+          assert len(items)==14 and sum(i['kind']=='theorem' for i in items)==10
+          assert len(set(i['lean_name'] for i in items))==14
+          for item in items:
+              assert pathlib.Path(item['path']).read_text()==item['code'], item['lean_name']
+              assert not re.search(r'^import Mathlib\s*
+        run: |
+          if grep -nE '^[[:space:]]*(sorry|admit|axiom)[[:space:]]|:= *by *(sorry|admit)|\bnative_decide\b' R36Paper/*.lean Solution.lean; then exit 1; fi
+      - name: Port and build both actual proof routes
+        run: lake build R36Paper Solution
+      - name: Report axioms on all selected solution statements
+        run: |
+          echo 'import Solution' > /tmp/R36P2Audit.lean
+          python3 - <<'PY'
+          import json
+          with open('/tmp/R36P2Audit.lean','a') as f:
+              for name in json.load(open('comparator.json'))['theorem_names']:
+                  f.write('#print axioms ' + name + '\n')
+          PY
+          lake env lean /tmp/R36P2Audit.lean | tee /tmp/r36-p2-axioms.log
+          if grep -E 'sorryAx|Lean.ofReduceBool' /tmp/r36-p2-axioms.log; then exit 1; fi
+,item['preamble'],re.M),item['lean_name']
+              n=item['lean_name'].split('.')[-1]
+              m=re.search(r'^(?:structure|def|theorem) '+re.escape(n)+r'\b',source,re.M)
+              assert m, n
+              end=source.find('\n\n',m.start())
+              decl=source[m.start():end]
+              assert decl in item['statement'],n
+              if item['kind']=='definition': assert 'sorry' not in decl
+              else: assert decl.rstrip().endswith('sorry')
+          print('All 14 item declarations match the successfully checked monolithic statement source.')
+          PY
       - name: Reject placeholder or axiom shortcuts in proofs
         run: |
           if grep -nE '^[[:space:]]*(sorry|admit|axiom)[[:space:]]|:= *by *(sorry|admit)|\bnative_decide\b' R36Paper/*.lean Solution.lean; then exit 1; fi
