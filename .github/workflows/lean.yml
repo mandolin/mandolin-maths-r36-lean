@@ -78,6 +78,7 @@ jobs:
           graph_imports = [
               "import Mathlib.Combinatorics.SimpleGraph.Clique",
               "import Mathlib.Combinatorics.SimpleGraph.DegreeSum",
+              "import Mathlib.Combinatorics.Enumerative.DoubleCounting",
               "import Mathlib.Combinatorics.SimpleGraph.Finite",
               "import Mathlib.Data.Fintype.Card",
               "import Mathlib.Data.Finset.Card",
@@ -167,6 +168,220 @@ jobs:
             fi
           done
           exit "$failed"
+      - name: Submit only validated public theorem proofs through Prove2Me
+        if: success() && github.event_name == 'push' && github.event.head_commit.message == 'Fix double-counting import and submit ten validated R36 proofs'
+        env:
+          PROVE2ME_API_KEY: ${{ secrets.PROVE2ME_API_KEY }}
+        shell: bash
+        run: |
+          cat > /tmp/submit-r36-proofs.py <<'PY'
+          #!/usr/bin/env python3
+          """Submit only the checked ten public R36 theorem proofs, never modify statements.
+          
+          The workflow invokes this after all ten exact solution files pass Lean and
+          axiom checks. Official API only; key available briefly as an Actions secret.
+          No POST retried automatically. The platform's submission history is checked
+          before every write, including after a canceled workflow.
+          """
+          import hashlib, json, os, pathlib, re, time, urllib.error, urllib.parse, urllib.request, uuid
+          
+          ROOT = pathlib.Path.cwd()
+          OUT = ROOT / "prove2me-proof-logs" / "submission-report.json"
+          MANIFEST = json.loads((ROOT / "prove2me-solutions/manifest.json").read_text())
+          ITEMS = json.loads((ROOT / "prove2me-draft-items.json").read_text())
+          ENV = "0df444a360eaa60ab8c11dca51a86af692955474"
+          BASE = "https://prove2.me/api/v1"
+          KEY = os.environ.get("PROVE2ME_API_KEY", "").strip()
+          TOKEN = ""
+          EXPIRES = 0
+          REPORT = {"status":"initializing", "environment":ENV, "targets":[]}
+          TERMINAL = {"ACCEPTED","SKETCH_ACCEPTED","CE","WA","SORRY","FAILED","ERROR"}
+          EXPLANATIONS = {
+          "matched_card_three": "Let C and D be disjoint independent four-sets in a triangle-free graph with no independent six-set. A vertex z of D has no red neighbour in C. If two vertices of D were non-adjacent to every vertex of C, these two and C would form an independent six-set. Thus z is the unique unmatched vertex of D, so precisely three D-vertices have a red neighbour in C. This is the cardinality step M1 of the red-edge matching proof.",
+          "matching_transversal": "The three pairs (c(i), d(i)) are disjoint red edges, with no red edges between distinct pairs. For each pair, triangle-freeness ensures that w cannot be adjacent to both endpoints. Select an endpoint not adjacent to w. Endpoints selected from different pairs are independent, and disjointness ensures there are exactly three distinct vertices. Their set provides the independent three-element transversal used in M2.",
+          "matching_finish": "If some w in T is black-adjacent (non-adjacent in the red graph) to z, choose the independent three-endpoint transversal avoiding w. With a, z and w it forms an independent six-set, contrary to Good. Otherwise z is red-adjacent to all four vertices of T. Triangle-freeness makes T independent and makes v non-adjacent to all its vertices, since zv is red. Then T together with a and v is an independent six-set. Both cases contradict Good.",
+          "block_singleton_capacity": "For each s in L with exactly one red neighbour in B, assign its unique neighbour. Two different vertices with the same assigned neighbour are non-adjacent by triangle-freeness. Together with the other three members of B and the vertex z, they would form an independent six-set. The assignment is therefore injective into the four-element block B, giving the capacity bound 4. The unique-neighbour injectivity principle is also related to Cariolaro's Claim 2; see the source attribution.",
+          "joint_capacity": "Each incidence count is the sum of the indicators p(s)=1 and q(s)=1. Summing over L gives the sum of the cardinalities of the two corresponding filtered subsets. Each of these cardinalities is at most four, hence the total capacity is at most eight.",
+          "remainder_edges_le_six": "For positive p and q with p+q+r+e=5, consider whether p and q equal one. In all cases r+e is at most singletonCount(p,q)+1. Summing over the seven-element L and using the joint capacity eight gives 2E+3 <= 8+7. Consequently 2E <= 12, and E <= 6. The root contribution is the stated sum of e; the internal degree sum is the stated handshaking identity.",
+          "x_sparse_structure_of_degree_sum": "The degree sum is at most twelve on seven vertices, so some vertex has degree at most one. The independence bound excludes an isolated vertex by the small Ramsey bound. A degree-one vertex and its neighbour split off a red edge; the remaining five vertices have independence number at most two. Triangle-freeness and the degree bound force the remaining five-vertex block to be two-regular, and the original edge has no red attachments to that block. This is the degree-one analytic variant of the X3 five-cycle argument. The Lean conclusion records the isolated edge, the partition, the independence bound and the degree-two property.",
+          "x_nine_lift": "Take the disjoint independent three-set B and five-set H with no independent three-set in H. Add one auxiliary vertex linked in red exactly to B, obtaining a triangle-free graph on nine vertices. The upper bound R(3,4)<=9 yields an independent four-set. A four-set containing the auxiliary vertex would need three mutually non-adjacent vertices in H, which is impossible. Thus the four-set lies in B union H. The vertex parameter d is the ambient witness used by the Lean construction.",
+          "upper_matching": "Assume an eighteen-vertex triangle-free red graph without an independent six-set. The common preliminary lemmas yield five-regularity and a non-adjacent pair with a unique common red neighbour. These preliminaries are adapted from Mayank Kejriwal's MIT-licensed SmallRamsey proof, as documented in the source; the classical smaller Ramsey upper bounds are also proved there. The rooted red edge gives two disjoint independent four-sets, with an unmatched vertex and exactly three red matching edges. A transversal of these three edges and a case split on the remaining vertices yield an independent six-set in either case. This proves the classical upper bound by the M1-M2 matching route, not by enumeration or by using a completed proof of R(3,6).",
+          "upper_xline": "Assume an eighteen-vertex triangle-free red graph without an independent six-set. The same attributed small Ramsey and regularity preliminaries yield the rooted configuration with two independent reference blocks. Each block can accommodate at most four unique-neighbour incidences; the total X-line capacity is eight. The local degree budgets and handshaking then give at most six red edges in the seven-vertex remainder. The analytic degree-one variant of X3 forces an isolated edge and a two-regular five-vertex block. A root with three attachments into the remainder must meet one endpoint of the isolated edge; otherwise the five-vertex block would contain an independent three-set. The auxiliary nine-point Ramsey lift produces an independent four-set, which extends to a forbidden independent six-set. This is the independent X-line capacity route, not a use of the matching completion or of a known R(3,6) theorem.",
+          }
+          
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          OPENER = urllib.request.build_opener(NoRedirect())
+          
+          def need(ok, message):
+              if not ok: raise RuntimeError(message)
+          
+          def save():
+              OUT.write_text(json.dumps(REPORT, indent=2, ensure_ascii=False)+"\n")
+          
+          def clean_error(s):
+              s = str(s or "")
+              for secret in (KEY, TOKEN):
+                  if secret: s = s.replace(secret, "[redacted]")
+              return re.sub(r"p2m_[A-Za-z0-9_-]+", "[redacted]", s)[:3000]
+          
+          def call(path, method="GET", obj=None, body=None, content_type="application/json", auth=True):
+              global TOKEN, EXPIRES
+              need(path.startswith("/") and not path.startswith("//"),"Invalid API path")
+              if auth and time.monotonic()>=EXPIRES:
+                  result = call("/agent/refresh","POST",{"api_key":KEY},auth=False)
+                  TOKEN = result["access_token"]
+                  need(isinstance(TOKEN,str) and TOKEN,"Auth response missing token")
+                  EXPIRES = time.monotonic()+2400
+              if obj is not None: body = json.dumps(obj).encode()
+              headers={"Accept":"application/json"}
+              if auth: headers["Authorization"]="Bearer "+TOKEN
+              if body is not None: headers["Content-Type"]=content_type
+              req=urllib.request.Request(BASE+path,data=body,headers=headers,method=method)
+              try:
+                  with OPENER.open(req,timeout=60) as res:
+                      return json.loads(res.read(10_000_000))
+              except urllib.error.HTTPError as e:
+                  # No response body, secrets, headers, or account data in a public log.
+                  raise RuntimeError(method+" "+path.split("?")[0].split("/")[1]+" HTTP "+str(e.code)) from None
+              except (urllib.error.URLError,TimeoutError,json.JSONDecodeError):
+                  raise RuntimeError(method+" transport/response failure; inspect history before any further write") from None
+          
+          def norm(s):
+              return s.replace("\r\n","\n").strip() if isinstance(s,str) else None
+          
+          def find(item):
+              k = item["kind"]
+              name = item["lean_name"] if k=="theorem" else item["lean_name"].replace(".","_")
+              p = "/theorems" if k=="theorem" else "/definitions"
+              result = call(p+"?"+urllib.parse.urlencode({k+"_name":name,"env":ENV,"include_deprecated":"true","limit":2}))
+              rows=result.get(p[1:])
+              need(isinstance(rows,list) and len(rows)==1 and int(result.get("total",len(rows)))==1, name+": exact record missing/ambiguous")
+              r=rows[0]
+              need(r.get(k+"_name")==name and r.get("mathlib_rev")==ENV and r.get("visibility")=="public",name+": wrong record environment/visibility")
+              need(not r.get("deprecated_at") and not r.get("deprecated"),name+": deprecated")
+              if k=="definition":
+                  need(norm(r.get("definition"))==norm(item["code"]),name+": published definition read-back differs")
+              else:
+                  need(norm(r.get("preamble"))==norm(item["preamble"]),name+": published preamble read-back differs")
+                  need(norm(r.get("formal_statement"))==norm(item["statement"]),name+": published statement read-back differs")
+              return r
+          
+          def history(rid):
+              rows=[]
+              for _ in range(20):
+                  res=call("/theorems/"+urllib.parse.quote(rid,safe="")+"/submissions?"+urllib.parse.urlencode({"limit":100,"offset":len(rows)}))
+                  if isinstance(res,list): part,total=res,None
+                  else: part,total=res.get("submissions"),res.get("total")
+                  need(isinstance(part,list) and len(part)<=100,"Malformed proof history")
+                  need(all(s.get("theorem_id")==rid for s in part),"Proof history target mismatch")
+                  rows += part
+                  if total is not None and len(rows)==int(total): return rows
+                  if total is None and len(part)<100: return rows
+                  need(bool(part),"Incomplete proof history")
+              raise RuntimeError("History exceeds safe pagination bound")
+          
+          def submit(rid, content, explanation):
+              boundary = "p2m"+uuid.uuid4().hex
+              chunks=[]
+              for k,v in {"theorem_id":rid,"proof_type":"prove","explanation":explanation}.items():
+                  chunks.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode())
+              chunks.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"solution.lean\"\r\nContent-Type: text/plain\r\n\r\n").encode()+content+b"\r\n")
+              chunks.append(f"--{boundary}--\r\n".encode())
+              return call("/verify","POST",body=b"".join(chunks),content_type="multipart/form-data; boundary="+boundary)
+          
+          def main():
+              need(KEY.startswith("p2m_"),"PROVE2ME_API_KEY missing or invalid format")
+              call("/me")
+              print("Prove2Me authentication succeeded",flush=True)
+              records = {}
+              need(len(ITEMS)==14 and len(MANIFEST)==10,"Unexpected payload count")
+              for item in ITEMS:
+                  r=find(item)
+                  records[item["lean_name"]]=r
+              print("Read back all 14 published statements/definitions; exact source and environment match.",flush=True)
+              REPORT["status"]="authenticated-readback-passed"; save()
+              plan=[]
+              for row in MANIFEST:
+                  name=row["name"]
+                  r=records[name]
+                  path=ROOT / row["path"]
+                  content=path.read_bytes()
+                  need(hashlib.sha256(content).hexdigest()==row["sha256"],name+": proof hash differs")
+                  # The previous step checked the exact bytes and all target axioms.
+                  log=(ROOT/"prove2me-proof-logs"/(path.stem+".log")).read_text()
+                  need("depends on axioms" in log or "does not depend on any axioms" in log,name+": missing proof audit")
+                  need(not re.search(r"sorryAx|Lean.ofReduceBool|uses .sorry.",log),name+": proof axiom audit failed")
+                  rid=r.get("theorem_id")
+                  need(isinstance(rid,str) and rid,name+": missing theorem id")
+                  entry={"name":name,"role":row["role"],"theorem_id":rid,"sha256":row["sha256"],"status":"READY"}
+                  REPORT["targets"].append(entry)
+                  attempts=history(rid)
+                  if r.get("status")=="Proved":
+                      entry["status"]="ALREADY_PROVED"
+                      print(name+": already Proved; no duplicate submission",flush=True)
+                      continue
+                  need(r.get("status")=="Open",name+": unexpected theorem status")
+                  pending=[s for s in attempts if s.get("status")=="PENDING"]
+                  if pending:
+                      need(len(pending)==1,name+": multiple pending submissions; inspect")
+                      sid=pending[0].get("id") or pending[0].get("submission_id")
+                      need(isinstance(sid,str) and sid,name+": missing existing pending id")
+                      entry["status"]="PENDING_EXISTING"
+                      plan.append((entry,rid,content,EXPLANATIONS[name.split(".")[-1]],sid))
+                  else:
+                      need(not attempts,name+": previous proof attempts present; inspect before retrying")
+                      plan.append((entry,rid,content,EXPLANATIONS[name.split(".")[-1]],None))
+              save()
+              pending=[]
+              # Every read-back and history check completed before any write.
+              for entry,rid,content,explanation,sid in plan:
+                  if not sid:
+                      entry["status"]="SUBMISSION_INTENT"; save()
+                      ans=submit(rid,content,explanation)
+                      sid=ans.get("submission_id")
+                      need(isinstance(sid,str) and sid,entry["name"]+": submit response not confirmed")
+                      entry["status"]="PENDING"; save()
+                      print(entry["name"]+": queued",flush=True)
+                  pending.append((entry,rid,sid))
+              REPORT["status"]="submitted-polling"; save()
+              deadline=time.monotonic()+12*60
+              while pending and time.monotonic()<deadline:
+                  rest=[]
+                  for entry,rid,sid in pending:
+                      res=call("/verify?"+urllib.parse.urlencode({"submission_id":sid}))
+                      need(res.get("theorem_id")==rid,entry["name"]+": verification target differs")
+                      status=res.get("status")
+                      need(status=="PENDING" or status in TERMINAL,entry["name"]+": unknown verification status")
+                      if status=="PENDING": rest.append((entry,rid,sid)); continue
+                      entry["status"]=status
+                      if status!="ACCEPTED": entry["error_message"]=clean_error(res.get("error_message"))
+                      print(entry["name"]+": "+status,flush=True)
+                      save()
+                  pending=rest
+                  if pending: time.sleep(15)
+              if pending:
+                  REPORT["status"]="pending-platform-verification"; save()
+                  print("Platform still verifying; do not submit duplicates.",flush=True)
+              elif all(x["status"] in {"ACCEPTED","ALREADY_PROVED"} for x in REPORT["targets"]):
+                  REPORT["status"]="all-ten-proved-or-accepted"; save()
+                  print("All ten targets accepted or already proved.",flush=True)
+              else:
+                  REPORT["status"]="terminal-issues-need-inspection"; save()
+                  print("Some proof results require inspection; no automatic retry.",flush=True)
+          
+          try:
+              main()
+          except Exception as e:
+              REPORT["status"]="stopped-inspection-required"
+              REPORT["reason"]=clean_error(e)
+              save()
+              print("STOP: "+clean_error(e),flush=True)
+              raise SystemExit(1) from None
+          
+          PY
+          python3 /tmp/submit-r36-proofs.py
       - name: Preserve standalone proof payloads and compilation audit
         if: always()
         uses: actions/upload-artifact@v4
